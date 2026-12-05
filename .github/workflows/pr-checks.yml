@@ -1,0 +1,156 @@
+# =====================================================================
+# Этап 2 — обязательные проверки pull request в main: этап 1 + интеграционные
+# зоны + линтеры. Имена джоб — статусы для branch protection (обязательные
+# checks ветки main: без них PR не слить).
+#
+#   unit               — этап 1 (unit.yml): client-unit, api-unit; в списке checks
+#                        эти джобы видны как «unit / client-unit», «unit / api-unit»
+#   integration-zones  — серверные зоны B-01…B-22 (кроме B-23), цикл dotnet test
+#                        по csproj зон, на хранилище в памяти — без БД
+#   integration-b23    — зона B-23 на service-контейнере postgres:16 (порт 5434)
+#   lint-client        — ESLint, Prettier и прод-сборка Angular-клиента
+#   lint-api           — dotnet format --verify-no-changes
+#
+# Angular-зоны B-17 и B-18 — спеки клиента; входят в общий прогон Karma, который
+# выполняется на этапе 1 (джобы client-unit).
+# =====================================================================
+name: pr-checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    uses: ./.github/workflows/unit.yml
+
+  integration-zones:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: 6lab
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: 6lab/package-lock.json
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      # Зона B-01 проверяет статику клиента и SPA-fallback: кладём сборку
+      # в wwwroot — тот же production-режим, что описан в README.
+      - name: Сборка клиента в wwwroot
+        run: |
+          npm ci
+          npm run build
+          mkdir -p src/api/MurketApi/wwwroot
+          cp -r dist/murket/browser/. src/api/MurketApi/wwwroot/
+
+      # Зоны выполняются отдельными процессами (у каждой — своё хранилище в памяти).
+      # B-23 пропускается: ей нужна настоящая PostgreSQL — джоба integration-b23.
+      - name: Зоны B-01…B-22 — цикл dotnet test по csproj
+        run: |
+          failed=0
+          for csproj in tests/integration/B-*/B-*.csproj; do
+            zone=$(basename "$csproj" .csproj)
+            if [ "$zone" = "B-23" ]; then
+              continue
+            fi
+            echo "::group::Зона $zone"
+            dotnet test "$csproj" || failed=1
+            echo "::endgroup::"
+          done
+          exit $failed
+
+  integration-b23:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: murket
+          POSTGRES_PASSWORD: murket
+          POSTGRES_DB: murket
+        # Хостовый порт 5434 — под строку подключения, захардкоженную в зоне B-23.
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U murket -d murket"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: 6lab
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      # Зона сама готовит базу идемпотентными скриптами 02_schema.sql и
+      # 03_seed_demo.sql (src/api/db) и проверяет транзакции и каскады схемы.
+      - name: Зона B-23 (настоящая PostgreSQL 16)
+        run: dotnet test tests/integration/B-23/B-23.csproj
+
+  lint-client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: 6lab
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: 6lab/package-lock.json
+
+      - name: Зависимости клиента
+        run: npm ci
+
+      - name: ESLint (код и шаблоны Angular)
+        run: npm run lint
+
+      - name: Prettier
+        run: npm run format:check
+
+      - name: Прод-сборка
+        run: npm run build
+
+  lint-api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: dotnet format — приложение (src/api)
+        run: |
+          dotnet restore 6lab/src/api/MurketApi.sln
+          dotnet format 6lab/src/api/MurketApi.sln --verify-no-changes --no-restore
+
+      - name: dotnet format — интеграционные зоны (tests/integration)
+        run: |
+          dotnet restore 6lab/tests/integration/MurketIntegration.slnx
+          dotnet format 6lab/tests/integration/MurketIntegration.slnx --verify-no-changes --no-restore

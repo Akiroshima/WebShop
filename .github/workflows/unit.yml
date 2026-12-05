@@ -1,0 +1,56 @@
+# =====================================================================
+# Этап 1 — юнит-тесты: пуш любой ветки.
+#
+#   client-unit — Karma-тесты Angular-клиента (ChromeHeadless)
+#   api-unit    — xUnit-тесты API на хранилище в памяти (без PostgreSQL)
+#
+# База данных не нужна: юнит-тесты работают с хранилищем в памяти процесса.
+# Воркфлоу переиспользуется этапом 2 (pr-checks.yml) через workflow_call.
+# =====================================================================
+name: unit
+
+on:
+  push:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  client-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: 6lab
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: 6lab/package-lock.json
+
+      - name: Зависимости клиента
+        run: npm ci
+
+      - name: Karma-тесты (ChromeHeadless)
+        run: npm run test:ci
+
+  api-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: xUnit-тесты API (in-memory, без БД)
+        run: dotnet test 6lab/src/api/MurketApi.sln
