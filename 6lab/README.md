@@ -156,7 +156,7 @@ GitHub Actions читает воркфлоу только из корня, а к
 
 | Джоба | Что проверяет | База данных |
 | --- | --- | --- |
-| `client-unit`, `api-unit` | этап 1 — `unit.yml`, подключён через `workflow_call` | не нужна |
+| `unit / client-unit`, `unit / api-unit` | этап 1 — `unit.yml`, подключён через `workflow_call` (джобы вложенного воркфлоу GitHub записывает с префиксом `unit /`) | не нужна |
 | `integration-zones` | серверные зоны B-01…B-16, B-19…B-22 — цикл `dotnet test` по csproj зон; перед прогоном кладёт сборку клиента в `wwwroot` (зона B-01 проверяет статику клиента и SPA-fallback) | не нужна: хранилище в памяти |
 | `integration-b23` | зона B-23 — транзакционность оформления, снимки заказов, каскады схемы; схему и демо-данные применяют идемпотентные `02_schema.sql` + `03_seed_demo.sql` | service-контейнер `postgres:16`, хостовый порт 5434 |
 | `lint-client` | ESLint (код и шаблоны Angular), Prettier, прод-сборка | не нужна |
@@ -170,11 +170,14 @@ GitHub Actions читает воркфлоу только из корня, а к
 
 **Branch protection.** Имена джоб — имена статусов: в настройках репозитория
 (Settings → Branches → Add branch protection rule, ветка `main`) включить
-_Require status checks to pass before merging_ и отметить `client-unit`,
-`api-unit`, `integration-zones`, `integration-b23`, `lint-client`,
-`lint-api`. Статусы появляются в списке после первого запуска — поэтому
-сначала откройте PR и дождитесь зелёных checks. С правилом PR нельзя слить,
-пока все checks не пройдены.
+_Require status checks to pass before merging_ и отметить шесть статусов
+воркфлоу `pr-checks`: `unit / client-unit`, `unit / api-unit`,
+`integration-zones`, `integration-b23`, `lint-client`, `lint-api` (префикс
+`unit /` GitHub добавляет джобам переиспользуемого этапа 1). Статусы
+`client-unit` и `api-unit` без префикса ставит отдельный запуск `unit` на пуш
+ветки — их отмечать не нужно. Статусы появляются в списке после первого
+запуска — поэтому сначала откройте PR и дождитесь зелёных checks. С правилом
+PR нельзя слить, пока все checks не пройдены.
 
 Линтеры: клиент — ESLint (angular-eslint + typescript-eslint, включая
 шаблоны) и Prettier (`.prettierrc.json`: printWidth 100, singleQuote);

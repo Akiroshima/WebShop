@@ -3,7 +3,8 @@
 # зоны + линтеры. Имена джоб — статусы для branch protection (обязательные
 # checks ветки main: без них PR не слить).
 #
-#   unit               — этап 1 (unit.yml): client-unit, api-unit
+#   unit               — этап 1 (unit.yml): client-unit, api-unit; в списке checks
+#                        эти джобы видны как «unit / client-unit», «unit / api-unit»
 #   integration-zones  — серверные зоны B-01…B-22 (кроме B-23), цикл dotnet test
 #                        по csproj зон, на хранилище в памяти — без БД
 #   integration-b23    — зона B-23 на service-контейнере postgres:16 (порт 5434)
