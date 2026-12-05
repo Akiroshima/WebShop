@@ -1,0 +1,89 @@
+# =====================================================================
+# Этап 3 — деплой в Amvera. Только ручной запуск (workflow_dispatch):
+# Actions → deploy → Run workflow, ветка с этим воркфлоу; в поле ref — ветка
+# или коммит, снапшот которого уезжает в Amvera.
+#
+#   db-schema   — применяет идемпотентные скрипты 02_schema.sql и 03_seed_demo.sql
+#                 к управляемой PostgreSQL Amvera по внешнему SSL-хосту.
+#                 01_database.sql не применяется: базу и роль создаёт Amvera.
+#   push-amvera — пушит снапшот выбранной ветки (содержимое каталога приложения —
+#                 в корень) в git-репозиторий Amvera, ветка master. Amvera сама
+#                 собирает Dockerfile и выкатывает контейнер.
+#
+# Секреты — таблица в README (раздел «Деплой: один контейнер в Amvera»).
+# =====================================================================
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: >-
+          Ветка или коммит для деплоя. Каталог 6lab становится корнем приложения
+          (там Dockerfile и amvera.yml).
+        required: true
+        default: 6lab
+
+permissions:
+  contents: read
+
+jobs:
+  db-schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      # Скрипты идемпотентны (IF NOT EXISTS / ON CONFLICT DO NOTHING), счётчик
+      # номеров заказов двигается только вперёд — повторный деплой безопасен.
+      - name: Схема и демо-данные (02_schema.sql, 03_seed_demo.sql)
+        env:
+          PGHOST: ${{ secrets.AMVERA_PG_HOST }}
+          PGDATABASE: ${{ secrets.AMVERA_PG_DB }}
+          PGUSER: ${{ secrets.AMVERA_PG_USER }}
+          PGPASSWORD: ${{ secrets.AMVERA_PG_PASSWORD }}
+          PGSSLMODE: require
+        run: |
+          psql --no-psqlrc --set ON_ERROR_STOP=1 --quiet --file 6lab/src/api/db/02_schema.sql
+          psql --no-psqlrc --set ON_ERROR_STOP=1 --quiet --file 6lab/src/api/db/03_seed_demo.sql
+          # ASCII в аргументе --command: кириллица в аргументе командной строки
+          # зависит от кодировки консоли (в Windows она не UTF-8).
+          psql --no-psqlrc --tuples-only --command \
+            "SELECT 'tables in schema public: ' || count(*) FROM information_schema.tables WHERE table_schema = 'public'"
+
+  push-amvera:
+    needs: db-schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      # Снапшот без истории: содержимое каталога приложения — в корень нового
+      # репозитория (Amvera ищет Dockerfile и amvera.yml в корне).
+      - name: Снапшот приложения
+        run: |
+          mkdir -p "$RUNNER_TEMP/amvera"
+          cp -a 6lab/. "$RUNNER_TEMP/amvera/"
+
+      # Отслеживаемая ветка Amvera — master. Репозиторий Amvera хранит только
+      # снапшот, поэтому push принудительный. Авторизация — базовая: логин
+      # аккаунта Amvera и токен (пароль) в заголовке, в URL секретов нет.
+      - name: Push в git-репозиторий Amvera (ветка master)
+        working-directory: ${{ runner.temp }}/amvera
+        env:
+          AMVERA_USER: ${{ secrets.AMVERA_USER }}
+          AMVERA_PROJECT: ${{ secrets.AMVERA_PROJECT }}
+          AMVERA_TOKEN: ${{ secrets.AMVERA_TOKEN }}
+        run: |
+          git init --quiet --initial-branch=master
+          git add --all
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet --message "Deploy ${GITHUB_REPOSITORY}@${GITHUB_SHA}"
+          basic=$(printf '%s:%s' "$AMVERA_USER" "$AMVERA_TOKEN" | base64 --wrap=0)
+          git -c "http.extraHeader=Authorization: Basic ${basic}" \
+              push --force "https://git.amvera.ru/${AMVERA_USER}/${AMVERA_PROJECT}.git" master
